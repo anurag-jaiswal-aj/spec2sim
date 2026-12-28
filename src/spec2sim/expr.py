@@ -21,6 +21,7 @@ DEFAULT_MAX_INT_ABS = 10_000_000
 DEFAULT_MAX_FLOAT_ABS = 1e12
 DEFAULT_MAX_STR_LEN = 4096
 DEFAULT_MAX_COLLECTION_LEN = 128
+DEFAULT_MAX_TOTAL_ELEMENTS = 4096
 
 _LITERAL_NAMES: dict[str, Any] = {
     "true": True,
@@ -65,6 +66,7 @@ class EvalLimits:
     max_float_abs: float = DEFAULT_MAX_FLOAT_ABS
     max_str_len: int = DEFAULT_MAX_STR_LEN
     max_collection_len: int = DEFAULT_MAX_COLLECTION_LEN
+    max_total_elements: int = DEFAULT_MAX_TOTAL_ELEMENTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +188,17 @@ def _strict_in(item: Any, container: Any) -> bool:
     raise ExprError(f"Operator 'in' unsupported for container type {ct.__name__}")
 
 
-def _clone_value(value: Any, limits: EvalLimits, _depth: int = 0) -> Any:
+def _clone_value(
+    value: Any,
+    limits: EvalLimits,
+    _depth: int = 0,
+    _budget: list[int] | None = None,
+) -> Any:
+    if _budget is None:
+        _budget = [limits.max_total_elements]
+    _budget[0] -= 1
+    if _budget[0] < 0:
+        raise ExprError(f"Value total element count exceeds limit {limits.max_total_elements}")
     if _depth > 32:
         raise ExprError("Value nesting depth exceeds limit (32)")
     vt = type(value)
@@ -195,18 +207,18 @@ def _clone_value(value: Any, limits: EvalLimits, _depth: int = 0) -> Any:
     if vt is int:
         return _check_int_bound(value, limits)
     if vt is float:
-        return check_finite(value)
+        return _check_float_bound(value, limits)
     if vt is str:
         return _check_str_bound(value, limits)
     if vt is list:
         _check_seq_bound(value, limits)
-        return [_clone_value(item, limits, _depth + 1) for item in value]
+        return [_clone_value(item, limits, _depth + 1, _budget) for item in value]
     if vt is tuple:
         if len(value) > limits.max_collection_len:
             raise ExprError(
                 f"Collection length {len(value)} exceeds limit {limits.max_collection_len}"
             )
-        return [_clone_value(item, limits, _depth + 1) for item in value]
+        return [_clone_value(item, limits, _depth + 1, _budget) for item in value]
     if vt is dict:
         if len(value) > limits.max_collection_len:
             raise ExprError(f"Mapping size {len(value)} exceeds limit {limits.max_collection_len}")
@@ -214,7 +226,7 @@ def _clone_value(value: Any, limits: EvalLimits, _depth: int = 0) -> Any:
         for k, v in value.items():
             if type(k) is not str:
                 raise ExprError(f"Dict keys must be str, got {type(k).__name__}")
-            out[_check_str_bound(k, limits)] = _clone_value(v, limits, _depth + 1)
+            out[_check_str_bound(k, limits)] = _clone_value(v, limits, _depth + 1, _budget)
         return out
     raise ExprError(f"Unsupported value type: {vt.__name__}")
 
@@ -263,12 +275,12 @@ def _fn_sum(args: list[Any], limits: EvalLimits) -> int | float:
         if not is_exact_num(item):
             raise ExprError(f"sum() elements must be numeric, got {type(item).__name__}")
         if type(item) is float:
-            check_finite(item)
+            _check_float_bound(item, limits)
         total = total + item
         if type(total) is int:
             _check_int_bound(total, limits)
         else:
-            total = check_finite(total)
+            total = _check_float_bound(total, limits)
     return total
 
 
@@ -278,7 +290,7 @@ def _fn_abs(args: list[Any], limits: EvalLimits) -> int | float:
     val = abs(args[0])
     if type(val) is int:
         return _check_int_bound(val, limits)
-    return check_finite(val)
+    return _check_float_bound(val, limits)
 
 
 def _fn_all(args: list[Any], _limits: EvalLimits) -> bool:
@@ -369,7 +381,7 @@ def _fn_clamp(args: list[Any], limits: EvalLimits) -> int | float:
         out = hi
     else:
         out = x
-    return _check_int_bound(out, limits) if type(out) is int else check_finite(out)
+    return _check_int_bound(out, limits) if type(out) is int else _check_float_bound(out, limits)
 
 
 def _fn_startswith(args: list[Any], _limits: EvalLimits) -> bool:
@@ -491,7 +503,11 @@ def compile_expr(
                     raise ExprError(f"String literal exceeds limit {DEFAULT_MAX_STR_LEN}")
                 return
             if type(val) is float:
-                check_finite(val)
+                finite = check_finite(val)
+                if abs(finite) > DEFAULT_MAX_FLOAT_ABS:
+                    raise ExprError(
+                        f"Float literal magnitude exceeds limit {DEFAULT_MAX_FLOAT_ABS}: {finite}"
+                    )
                 return
             raise ExprError(f"Disallowed literal type: {type(val).__name__}")
 
@@ -626,7 +642,7 @@ def eval_expr(
         if isinstance(node, ast.Constant):
             val = node.value
             if type(val) is float:
-                return check_finite(val)
+                return _check_float_bound(val, eff_limits)
             if type(val) is int:
                 return _check_int_bound(val, eff_limits)
             if type(val) is str:
@@ -798,6 +814,11 @@ def eval_expr(
                 if type(key_val) is not str:
                     raise ExprError("Dict literal keys must be strings")
                 out_dict[key_val] = _eval(val_node)
+                if len(out_dict) > eff_limits.max_collection_len:
+                    raise ExprError(
+                        f"Mapping size {len(out_dict)} exceeds limit "
+                        f"{eff_limits.max_collection_len}"
+                    )
             return out_dict
 
         if isinstance(node, ast.Subscript):

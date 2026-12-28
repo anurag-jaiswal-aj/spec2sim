@@ -132,8 +132,10 @@ def test_non_finite_floats_rejected() -> None:
         _ev("x + 1", {"x": float("nan")})
     with pytest.raises(ExprError, match="Non-finite"):
         _ev("x", {"x": float("inf")})
-    with pytest.raises(ExprError, match="Non-finite"):
+    with pytest.raises(ExprError, match="Float literal magnitude"):
         _ev("1e308 * 1e308")
+    with pytest.raises(ExprError, match="Float magnitude"):
+        _ev("x * x", {"x": 1e7})
 
 
 def test_mutation_isolation_and_short_circuit() -> None:

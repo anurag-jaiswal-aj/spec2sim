@@ -562,3 +562,134 @@ def test_v011_atomic_effect_rollback_float_bound_cli_prose_cap_and_redaction(
 
     secret = "AIza+Test/Key=12345"
     assert "AIza" not in _redact("err: key=AIza%2BTest%2FKey%3D12345", secret)
+
+
+def test_v021_total_element_budget_and_float_bounds() -> None:
+    from spec2sim.engine import deep_clone
+    from spec2sim.expr import EvalLimits, eval_expr
+
+    # Build a small-width, depth-3 list exceeding max_total_elements without exceeding depth=32.
+    nested = [[list(range(10)) for _ in range(10)] for _ in range(5)]  # > 500 elements
+    with pytest.raises(ExprError, match="total element count"):
+        eval_expr(compile_expr("x"), {"x": nested}, limits=EvalLimits(max_total_elements=100))
+    with pytest.raises(ExprError, match="total element count"):
+        deep_clone(nested, max_total_elements=100)
+
+    # max_float_abs enforced across compile_expr, Constant, _clone_value, sum, abs, clamp.
+    with pytest.raises(ExprError, match="Float literal magnitude"):
+        compile_expr("1e15")
+    with pytest.raises(ExprError, match="Float magnitude"):
+        eval_expr(compile_expr("100.0"), {}, limits=EvalLimits(max_float_abs=10.0))
+    with pytest.raises(ExprError, match="Float magnitude"):
+        eval_expr(compile_expr("x"), {"x": 50.0}, limits=EvalLimits(max_float_abs=10.0))
+    with pytest.raises(ExprError, match="Float magnitude"):
+        eval_expr(compile_expr("sum([6.0, 6.0])"), {}, limits=EvalLimits(max_float_abs=10.0))
+    with pytest.raises(ExprError, match="Float magnitude"):
+        eval_expr(compile_expr("abs(-50.0)"), {}, limits=EvalLimits(max_float_abs=10.0))
+    with pytest.raises(ExprError, match="Float magnitude"):
+        eval_expr(
+            compile_expr("clamp(50.0, 0.0, 100.0)"), {}, limits=EvalLimits(max_float_abs=10.0)
+        )
+
+    # ast.Dict enforces max_collection_len at runtime.
+    with pytest.raises(ExprError, match="Mapping size"):
+        eval_expr(
+            compile_expr("{'a': 1, 'b': 2, 'c': 3}"),
+            {},
+            limits=EvalLimits(max_collection_len=2),
+        )
+
+
+def test_v021_duplicate_clip_send_delay_clock_grounding_and_bench_out(tmp_path: Path) -> None:
+    from spec2sim.cli import main as cli_main
+
+    # 1. fault_duplicate suppressed by max_inflight returns limit_reached, NEVER exhausted.
+    dup_clip = _load(
+        {
+            "name": "dup_clip",
+            "limits": {"max_inflight_total": 1},
+            "state": {"sent": {"type": "bool", "initial": False}},
+            "actors": [{"id": "c", "role": "client"}],
+            "channels": [
+                {"name": "ch", "allow_duplicate": True, "max_redeliveries": 2, "max_inflight": 4}
+            ],
+            "actions": [
+                {
+                    "name": "send1",
+                    "actor": "c",
+                    "guard": "not sent",
+                    "effects": [
+                        {"op": "set", "var": "sent", "value": "true"},
+                        {"op": "send", "channel": "ch", "kind": "m"},
+                    ],
+                }
+            ],
+            "invariants": [{"name": "ok", "expr": "true"}],
+        }
+    )
+    res_dup = verify_spec(dup_clip, SearchConfig(strategy="bfs", max_states=100, max_depth=6))
+    assert res_dup.status == "limit_reached"
+    assert "max_inflight_total=1" in res_dup.limits_hit
+
+    # 2. SendEffect delay pushing ready_at past max_clock records bound & returns limit_reached.
+    delay_clip = _load(
+        {
+            "name": "delay_clip",
+            "limits": {"max_clock": 2},
+            "state": {"sent": {"type": "bool", "initial": False}},
+            "actors": [{"id": "c", "role": "client"}],
+            "channels": [{"name": "ch", "max_inflight": 4}],
+            "actions": [
+                {
+                    "name": "send_late",
+                    "actor": "c",
+                    "guard": "not sent",
+                    "effects": [
+                        {"op": "set", "var": "sent", "value": "true"},
+                        {"op": "send", "channel": "ch", "kind": "m", "delay": "5"},
+                    ],
+                }
+            ],
+            "invariants": [{"name": "ok", "expr": "true"}],
+        }
+    )
+    res_delay = verify_spec(delay_clip, SearchConfig(strategy="bfs", max_states=100, max_depth=6))
+    assert res_delay.status == "limit_reached"
+    assert "max_clock=2" in res_delay.limits_hit
+
+    # 3. Trivial quotes ("a b", "........") rejected by grounding check.
+    md = "# Rules\n\nA client submits a b payment order........\n"
+    clauses = split_markdown_clauses(md)
+    spec_q = _load(
+        {
+            "name": "weak_quotes",
+            "state": {"x": {"type": "int", "initial": 0}},
+            "actors": [{"id": "c", "role": "client"}],
+            "actions": [
+                {
+                    "name": "act1",
+                    "actor": "c",
+                    "confidence": "explicit",
+                    "source": {"clause_id": "c1", "quote": "a b"},
+                    "effects": [{"op": "set", "var": "x", "value": "1"}],
+                }
+            ],
+            "invariants": [
+                {
+                    "name": "inv1",
+                    "confidence": "explicit",
+                    "source": {"clause_id": "c1", "quote": "........"},
+                    "expr": "true",
+                }
+            ],
+            "source_clauses": [c.model_dump(mode="json") for c in clauses],
+        }
+    )
+    errs = verify_source_grounding(spec_q, clauses)
+    assert len(errs) == 2
+    assert all("totaling >= 6 chars" in e for e in errs)
+
+    # 4. _cmd_bench --out pointing to a directory returns clean exit code 2.
+    assert (
+        cli_main(["bench", "--max-depth", "4", "--max-states", "20", "--out", str(tmp_path)]) == 2
+    )

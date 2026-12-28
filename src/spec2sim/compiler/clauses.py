@@ -126,11 +126,14 @@ def verify_source_grounding(spec: SimSpec, clauses: list[SourceClause]) -> list[
             return
         q_norm = _norm_ws(ref.quote).lower()
         c_norm = _norm_ws(clause.text).lower()
+        c_tokens = re.findall(r"[a-z0-9]+", c_norm)
         alnum_tokens = re.findall(r"[a-z0-9]+", q_norm)
-        if len(c_norm) >= 8 and len(q_norm) < 8 and len(alnum_tokens) < 2:
+        alnum_chars = sum(len(t) for t in alnum_tokens)
+        clause_is_tiny = len(c_tokens) < 2 or sum(len(t) for t in c_tokens) < 6
+        if not clause_is_tiny and (len(alnum_tokens) < 2 or alnum_chars < 6):
             errors.append(
                 f"{owner} quote {ref.quote!r} is too short to ground against clause "
-                f"{ref.clause_id!r} (need >= 8 chars or >= 2 alphanumeric tokens)."
+                f"{ref.clause_id!r} (need >= 2 alphanumeric tokens totaling >= 6 chars)."
             )
             return
         if q_norm not in c_norm:

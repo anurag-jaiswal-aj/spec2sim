@@ -722,7 +722,11 @@ def load_spec_file(path: Path, *, max_bytes: int = MAX_SPEC_FILE_BYTES) -> SimSp
     size = path.stat().st_size
     if size > max_bytes:
         raise SpecValidationError(f"Spec file size ({size} bytes) exceeds limit ({max_bytes})")
-    raw_bytes = path.read_bytes()
+    try:
+        with path.open("rb") as fh:
+            raw_bytes = fh.read(max_bytes + 1)
+    except OSError as exc:
+        raise SpecValidationError(f"Failed to read spec file: {exc}") from exc
     if len(raw_bytes) > max_bytes:
         raise SpecValidationError(f"Spec file grew beyond limit ({max_bytes} bytes)")
     try:

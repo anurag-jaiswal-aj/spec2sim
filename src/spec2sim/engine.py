@@ -164,8 +164,21 @@ class EnumeratedSteps:
     eval_violation: ViolationInfo | None = None
 
 
-def deep_clone(value: Any) -> Any:
-    """Create an independent deep copy of a JSON-compatible value."""
+DEFAULT_MAX_TOTAL_ELEMENTS = 4096
+
+
+def deep_clone(
+    value: Any,
+    *,
+    max_total_elements: int = DEFAULT_MAX_TOTAL_ELEMENTS,
+    _budget: list[int] | None = None,
+) -> Any:
+    """Create an independent deep copy of a JSON-compatible value with element budget."""
+    if _budget is None:
+        _budget = [max_total_elements]
+    _budget[0] -= 1
+    if _budget[0] < 0:
+        raise ExprError(f"Value total element count exceeds limit {max_total_elements}")
     vt = type(value)
     if value is None or vt is bool or vt is int or vt is str:
         return value
@@ -174,11 +187,20 @@ def deep_clone(value: Any) -> Any:
             raise ExprError(f"Non-finite float encountered: {value!r}")
         return 0.0 if value == 0.0 else value
     if vt is list:
-        return [deep_clone(item) for item in value]
+        return [
+            deep_clone(item, max_total_elements=max_total_elements, _budget=_budget)
+            for item in value
+        ]
     if vt is tuple:
-        return [deep_clone(item) for item in value]
+        return [
+            deep_clone(item, max_total_elements=max_total_elements, _budget=_budget)
+            for item in value
+        ]
     if vt is dict:
-        return {k: deep_clone(v) for k, v in value.items()}
+        return {
+            k: deep_clone(v, max_total_elements=max_total_elements, _budget=_budget)
+            for k, v in value.items()
+        }
     raise ExprError(f"Unsupported runtime value type: {vt.__name__}")
 
 
@@ -765,12 +787,14 @@ def enumerate_steps(compiled: CompiledSpec, state: StateSnapshot) -> EnumeratedS
         ):
             return EnumeratedSteps(tuple(steps), truncated, frozenset(bounds_hit))
         if ch.allow_duplicate:
-            if len(state.inflight) >= compiled.spec.limits.max_inflight_total:
+            if spawn_map.get(msg.root_id, 0) >= ch.max_redeliveries:
+                bounds_hit.add(f"channel.{ch.name}.max_redeliveries={ch.max_redeliveries}")
+            elif len(state.inflight) >= compiled.spec.limits.max_inflight_total:
                 bounds_hit.add(f"max_inflight_total={compiled.spec.limits.max_inflight_total}")
+                truncated = True
             elif ch_counts[msg.channel] >= ch.max_inflight:
                 bounds_hit.add(f"channel.{ch.name}.max_inflight={ch.max_inflight}")
-            elif spawn_map.get(msg.root_id, 0) >= ch.max_redeliveries:
-                bounds_hit.add(f"channel.{ch.name}.max_redeliveries={ch.max_redeliveries}")
+                truncated = True
             elif not _add(
                 CandidateStep(
                     kind="fault_duplicate",
@@ -1030,6 +1054,10 @@ def apply_step(
                             continue
                         if ch_count >= ch.max_inflight:
                             bounds_hit.add(f"channel.{ch.name}.max_inflight={ch.max_inflight}")
+                            truncated_by_bound = True
+                            continue
+                        if new_clock + delay > compiled.spec.limits.max_clock:
+                            bounds_hit.add(f"max_clock={compiled.spec.limits.max_clock}")
                             truncated_by_bound = True
                             continue
                         payload = {

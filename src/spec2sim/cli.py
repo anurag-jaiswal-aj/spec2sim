@@ -295,7 +295,11 @@ def _cmd_bench(args: argparse.Namespace) -> int:
 
     report = run_benchmark(cfg)
     if args.out is not None:
-        write_text_file(args.out, json.dumps(report.model_dump(mode="json"), indent=2) + "\n")
+        try:
+            write_text_file(args.out, json.dumps(report.model_dump(mode="json"), indent=2) + "\n")
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: failed writing benchmark report: {exc}", file=sys.stderr)
+            return 2
     print(format_benchmark_table(report).rstrip())
     return 0
 
