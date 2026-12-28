@@ -1,0 +1,38 @@
+name: payment_idempotency_fixed
+description: Idempotency key map deduplicates retried/duplicated charge messages.
+state:
+  submitted: { type: bool, initial: false }
+  charges: { type: int, initial: 0, min: 0 }
+  processed: { type: dict, initial: {} }
+actors:
+  - { id: client, role: client }
+  - { id: gateway, role: server }
+channels:
+  - name: pay_net
+    delivery: unordered
+    allow_duplicate: true
+    allow_drop: true
+    max_redeliveries: 2
+    max_inflight: 4
+actions:
+  - name: submit_order
+    actor: client
+    guard: not submitted
+    effects:
+      - { op: set, var: submitted, value: "true" }
+      - op: send
+        channel: pay_net
+        kind: charge
+        payload: { idem_key: "'ord_1'" }
+  - name: process_charge
+    actor: gateway
+    on_message: { channel: pay_net, kind: charge }
+    guard: not has_key(processed, msg.idem_key)
+    effects:
+      - { op: set_key, var: processed, key: "msg.idem_key", value: "true" }
+      - { op: set, var: charges, value: "charges + 1" }
+invariants:
+  - name: no_double_charge
+    kind: safety
+    severity: critical
+    expr: charges <= 1

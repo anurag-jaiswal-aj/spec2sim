@@ -1,0 +1,25 @@
+name: rate_limiter_burst_buggy
+description: Check-then-act quota check ignores in-flight reserved requests.
+state:
+  used: { type: int, initial: 0, min: 0 }
+  pending: { type: int, initial: 0, min: 0 }
+actors:
+  - { id: client, role: client }
+  - { id: limiter, role: server }
+actions:
+  - name: admit
+    actor: limiter
+    guard: used < 2 and pending < 3
+    effects:
+      - { op: set, var: pending, value: "pending + 1" }
+  - name: commit
+    actor: client
+    guard: pending > 0
+    effects:
+      - { op: set, var: pending, value: "pending - 1" }
+      - { op: set, var: used, value: "used + 1" }
+invariants:
+  - name: within_window_limit
+    kind: safety
+    severity: high
+    expr: used <= 2

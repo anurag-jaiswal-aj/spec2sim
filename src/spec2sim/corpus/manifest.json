@@ -1,0 +1,94 @@
+[
+  {
+    "file": "payment_idempotency_buggy.yaml",
+    "domain": "payment_idempotency",
+    "expected_status": "violated",
+    "expected_invariant": "no_double_charge"
+  },
+  {
+    "file": "payment_idempotency_fixed.yaml",
+    "domain": "payment_idempotency",
+    "expected_status": "exhausted",
+    "expected_invariant": null
+  },
+  {
+    "file": "webhook_retry_race_buggy.yaml",
+    "domain": "webhook_races",
+    "expected_status": "violated",
+    "expected_invariant": "no_refund_to_paid"
+  },
+  {
+    "file": "webhook_retry_race_fixed.yaml",
+    "domain": "webhook_races",
+    "expected_status": "exhausted",
+    "expected_invariant": null
+  },
+  {
+    "file": "lease_expiry_stale_write_buggy.yaml",
+    "domain": "lease_expiry",
+    "expected_status": "violated",
+    "expected_invariant": "no_stale_write"
+  },
+  {
+    "file": "lease_expiry_stale_write_fixed.yaml",
+    "domain": "lease_expiry",
+    "expected_status": "exhausted",
+    "expected_invariant": null
+  },
+  {
+    "file": "approval_gate_bypass_buggy.yaml",
+    "domain": "approval_gates",
+    "expected_status": "violated",
+    "expected_invariant": "approved_amount_matches_executed"
+  },
+  {
+    "file": "approval_gate_bypass_fixed.yaml",
+    "domain": "approval_gates",
+    "expected_status": "exhausted",
+    "expected_invariant": null
+  },
+  {
+    "file": "rate_limiter_burst_buggy.yaml",
+    "domain": "rate_limiting",
+    "expected_status": "violated",
+    "expected_invariant": "within_window_limit"
+  },
+  {
+    "file": "rate_limiter_burst_fixed.yaml",
+    "domain": "rate_limiting",
+    "expected_status": "exhausted",
+    "expected_invariant": null
+  },
+  {
+    "file": "deadlock_escrow_buggy.yaml",
+    "domain": "liveness_deadlock",
+    "expected_status": "violated",
+    "expected_invariant": "escrow_must_progress"
+  },
+  {
+    "file": "deadlock_escrow_fixed.yaml",
+    "domain": "liveness_deadlock",
+    "expected_status": "exhausted",
+    "expected_invariant": null
+  },
+  {
+    "file": "deep_retry_storm_buggy.yaml",
+    "domain": "retry_storm_depth",
+    "expected_status": "violated",
+    "expected_invariant": "breaker_caps_upstream_calls"
+  },
+  {
+    "file": "noisy_payment_shrink_buggy.yaml",
+    "domain": "shrink_stress",
+    "expected_status": "violated",
+    "expected_invariant": "no_double_charge",
+    "preferred_strategy": "novelty"
+  },
+  {
+    "file": "noisy_approval_shrink_buggy.yaml",
+    "domain": "shrink_stress",
+    "expected_status": "violated",
+    "expected_invariant": "approved_amount_matches_executed",
+    "preferred_strategy": "novelty"
+  }
+]

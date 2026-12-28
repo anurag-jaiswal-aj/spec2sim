@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Format check
+        run: ruff format --check src tests
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Type check (strict)
+        run: mypy src tests
+
+      - name: Test suite (100% offline, $0)
+        run: pytest -v
+
+      - name: Run offline benchmark corpus
+        run: spec2sim bench --max-depth 14
+
+      - name: Core-only wheel install smoke test
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist-ci
+          python -m venv .venv-core
+          .venv-core/bin/pip install dist-ci/*.whl
+          .venv-core/bin/python - <<'PY'
+          import importlib.metadata as m
+          installed = {d.metadata["Name"].lower() for d in m.distributions()}
+          assert "google-genai" not in installed, f"google-genai leaked into core: {installed}"
+          assert "python-dotenv" not in installed, f"python-dotenv leaked into core: {installed}"
+          print("Core-only wheel deps OK:", sorted(installed))
+          PY
+          .venv-core/bin/spec2sim bench --max-depth 14

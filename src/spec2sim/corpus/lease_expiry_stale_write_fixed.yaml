@@ -1,0 +1,63 @@
+name: lease_expiry_stale_write_fixed
+description: Storage rejects writes whose fencing epoch lags current lease_epoch.
+limits:
+  max_clock: 6
+state:
+  lease_holder: { type: str, initial: none }
+  lease_epoch: { type: int, initial: 0, min: 0 }
+  lease_expires_at: { type: int, initial: 0, min: 0 }
+  committed_epoch: { type: int, initial: 0, min: 0 }
+  a_acquired: { type: bool, initial: false }
+  b_acquired: { type: bool, initial: false }
+actors:
+  - { id: worker_a, role: worker }
+  - { id: worker_b, role: worker }
+  - { id: env, role: environment }
+channels:
+  - name: store
+    delivery: unordered
+    max_delay: 3
+    max_inflight: 4
+actions:
+  - name: acquire_a
+    actor: worker_a
+    guard: not a_acquired and (lease_holder == 'none' or clock >= lease_expires_at)
+    effects:
+      - { op: set, var: a_acquired, value: "true" }
+      - { op: set, var: lease_holder, value: "'worker_a'" }
+      - { op: set, var: lease_epoch, value: "lease_epoch + 1" }
+      - { op: set, var: lease_expires_at, value: "clock + 2" }
+      - op: send
+        channel: store
+        kind: write
+        payload: { holder: "'worker_a'", epoch: "lease_epoch" }
+        delay: "0"
+  - name: acquire_b
+    actor: worker_b
+    guard: not b_acquired and (lease_holder == 'none' or clock >= lease_expires_at)
+    effects:
+      - { op: set, var: b_acquired, value: "true" }
+      - { op: set, var: lease_holder, value: "'worker_b'" }
+      - { op: set, var: lease_epoch, value: "lease_epoch + 1" }
+      - { op: set, var: lease_expires_at, value: "clock + 2" }
+      - op: send
+        channel: store
+        kind: write
+        payload: { holder: "'worker_b'", epoch: "lease_epoch" }
+        delay: "0"
+  - name: commit_write
+    actor: env
+    on_message: { channel: store, kind: write }
+    guard: msg.epoch == lease_epoch
+    effects:
+      - { op: set, var: committed_epoch, value: "msg.epoch" }
+  - name: tick
+    actor: env
+    progress: false
+    effects:
+      - { op: advance_clock, by: "1" }
+invariants:
+  - name: no_stale_write
+    kind: transition
+    severity: critical
+    expr: committed_epoch >= prev.committed_epoch

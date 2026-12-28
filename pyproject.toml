@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spec2sim"
+version = "0.1.0"
+description = "Compile system specs into sandboxed executable state machines, attack them with bounded model checking and fault simulation, and emit verified minimized counterexamples."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Anurag Jaiswal" }]
+dependencies = [
+    "pydantic>=2.7,<3",
+    "PyYAML>=6.0,<7",
+]
+
+[project.optional-dependencies]
+llm = [
+    "google-genai>=3.8.0",
+    "python-dotenv>=1.0,<2",
+]
+dev = [
+    "pytest>=8.0,<9",
+    "ruff>=0.8",
+    "mypy>=1.11",
+    "types-PyYAML>=6.0",
+]
+
+[project.scripts]
+spec2sim = "spec2sim.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spec2sim"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+disallow_any_generics = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["google", "google.*", "dotenv"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"

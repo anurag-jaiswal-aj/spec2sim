@@ -1,0 +1,39 @@
+name: webhook_retry_race_buggy
+description: Out-of-order webhook overwrites refunded order back to paid.
+state:
+  emitted: { type: bool, initial: false }
+  status: { type: str, initial: pending }
+actors:
+  - { id: provider, role: server }
+  - { id: api, role: server }
+channels:
+  - name: webhooks
+    delivery: ordered
+    allow_reorder: true
+    allow_duplicate: true
+    max_redeliveries: 1
+    max_inflight: 4
+actions:
+  - name: emit_lifecycle
+    actor: provider
+    guard: not emitted
+    effects:
+      - { op: set, var: emitted, value: "true" }
+      - op: send
+        channel: webhooks
+        kind: status_update
+        payload: { status: "'paid'", ver: "1" }
+      - op: send
+        channel: webhooks
+        kind: status_update
+        payload: { status: "'refunded'", ver: "2" }
+  - name: apply_webhook
+    actor: api
+    on_message: { channel: webhooks, kind: status_update }
+    effects:
+      - { op: set, var: status, value: "msg.status" }
+invariants:
+  - name: no_refund_to_paid
+    kind: transition
+    severity: critical
+    expr: not (prev.status == 'refunded' and status == 'paid')

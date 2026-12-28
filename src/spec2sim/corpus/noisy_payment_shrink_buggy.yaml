@@ -1,0 +1,60 @@
+name: noisy_payment_shrink_buggy
+description: Duplicate-charge bug surrounded by benign heartbeat/audit/metrics actions (novelty trace shrinking test).
+state:
+  submitted: { type: bool, initial: false }
+  charges: { type: int, initial: 0, min: 0 }
+  heartbeats: { type: int, initial: 0, min: 0 }
+  audit_logs: { type: int, initial: 0, min: 0 }
+  metrics_flushed: { type: int, initial: 0, min: 0 }
+  cache_warmups: { type: int, initial: 0, min: 0 }
+actors:
+  - { id: client, role: client }
+  - { id: gateway, role: server }
+  - { id: ops, role: environment }
+channels:
+  - name: pay_net
+    delivery: unordered
+    allow_duplicate: true
+    allow_drop: true
+    max_redeliveries: 2
+    max_inflight: 4
+actions:
+  - name: submit_order
+    actor: client
+    guard: not submitted
+    effects:
+      - { op: set, var: submitted, value: "true" }
+      - op: send
+        channel: pay_net
+        kind: charge
+        payload: { idem_key: "'ord_1'" }
+  - name: process_charge
+    actor: gateway
+    on_message: { channel: pay_net, kind: charge }
+    effects:
+      - { op: set, var: charges, value: "charges + 1" }
+  - name: emit_heartbeat
+    actor: ops
+    guard: heartbeats < 6
+    effects:
+      - { op: set, var: heartbeats, value: "heartbeats + 1" }
+  - name: write_audit_log
+    actor: ops
+    guard: audit_logs < 6
+    effects:
+      - { op: set, var: audit_logs, value: "audit_logs + 1" }
+  - name: flush_metrics
+    actor: ops
+    guard: metrics_flushed < 6
+    effects:
+      - { op: set, var: metrics_flushed, value: "metrics_flushed + 1" }
+  - name: warm_cache
+    actor: ops
+    guard: cache_warmups < 6
+    effects:
+      - { op: set, var: cache_warmups, value: "cache_warmups + 1" }
+invariants:
+  - name: no_double_charge
+    kind: safety
+    severity: critical
+    expr: charges <= 1

@@ -1,0 +1,46 @@
+name: approval_gate_bypass_buggy
+description: Approval flag is not bound to payload amount; requester mutates after approval.
+state:
+  stage: { type: str, initial: draft }
+  requester: { type: str, initial: none }
+  approver: { type: str, initial: none }
+  amount: { type: int, initial: 0, min: 0 }
+  approved_amount: { type: int, initial: 0, min: 0 }
+  executed_amount: { type: int, initial: 0, min: 0 }
+actors:
+  - { id: alice, role: adversary, adversarial: true }
+  - { id: bob, role: approver }
+  - { id: executor, role: server }
+actions:
+  - name: submit_request
+    actor: alice
+    guard: stage == 'draft'
+    params:
+      amt: { values: [10, 100] }
+    effects:
+      - { op: set, var: stage, value: "'pending'" }
+      - { op: set, var: requester, value: "'alice'" }
+      - { op: set, var: amount, value: "amt" }
+  - name: approve_small
+    actor: bob
+    guard: stage == 'pending' and amount <= 20
+    effects:
+      - { op: set, var: stage, value: "'approved'" }
+      - { op: set, var: approver, value: "'bob'" }
+      - { op: set, var: approved_amount, value: "amount" }
+  - name: edit_amount
+    actor: alice
+    guard: stage == 'pending' or stage == 'approved'
+    effects:
+      - { op: set, var: amount, value: "100" }
+  - name: execute
+    actor: executor
+    guard: stage == 'approved'
+    effects:
+      - { op: set, var: stage, value: "'executed'" }
+      - { op: set, var: executed_amount, value: "amount" }
+invariants:
+  - name: approved_amount_matches_executed
+    kind: safety
+    severity: critical
+    expr: stage != 'executed' or (executed_amount == approved_amount and approver != requester)

@@ -1,0 +1,35 @@
+name: deadlock_escrow_buggy
+description: Dropped confirmation webhook leaves escrow permanently stuck in awaiting state.
+limits:
+  max_clock: 4
+state:
+  escrow_state: { type: str, initial: init }
+actors:
+  - { id: buyer, role: client }
+  - { id: bank, role: server }
+channels:
+  - name: bank_cb
+    delivery: unordered
+    allow_drop: true
+    max_inflight: 2
+actions:
+  - name: deposit
+    actor: buyer
+    guard: escrow_state == 'init'
+    effects:
+      - { op: set, var: escrow_state, value: "'awaiting'" }
+      - op: send
+        channel: bank_cb
+        kind: confirmed
+        payload: { ok: "true" }
+  - name: confirm
+    actor: bank
+    on_message: { channel: bank_cb, kind: confirmed }
+    guard: escrow_state == 'awaiting'
+    effects:
+      - { op: set, var: escrow_state, value: "'released'" }
+invariants:
+  - name: escrow_must_progress
+    kind: no_deadlock
+    severity: high
+    expr: escrow_state == 'awaiting'

@@ -1,0 +1,95 @@
+name: noisy_approval_shrink_buggy
+description: Approval payload-mutation bug surrounded by benign collaboration actions (novelty trace shrinking test).
+state:
+  stage: { type: str, initial: draft }
+  requester: { type: str, initial: none }
+  approver: { type: str, initial: none }
+  amount: { type: int, initial: 0, min: 0 }
+  approved_amount: { type: int, initial: 0, min: 0 }
+  executed_amount: { type: int, initial: 0, min: 0 }
+  comments: { type: int, initial: 0, min: 0 }
+  pings: { type: int, initial: 0, min: 0 }
+  views: { type: int, initial: 0, min: 0 }
+  snapshots: { type: int, initial: 0, min: 0 }
+  erp_syncs: { type: int, initial: 0, min: 0 }
+  search_indexes: { type: int, initial: 0, min: 0 }
+  slack_notices: { type: int, initial: 0, min: 0 }
+  audit_exports: { type: int, initial: 0, min: 0 }
+actors:
+  - { id: alice, role: adversary, adversarial: true }
+  - { id: bob, role: approver }
+  - { id: executor, role: server }
+  - { id: ops, role: environment }
+actions:
+  - name: submit_request
+    actor: alice
+    guard: stage == 'draft'
+    params:
+      amt: { values: [10, 100] }
+    effects:
+      - { op: set, var: stage, value: "'pending'" }
+      - { op: set, var: requester, value: "'alice'" }
+      - { op: set, var: amount, value: "amt" }
+  - name: approve_small
+    actor: bob
+    guard: stage == 'pending' and amount <= 20
+    effects:
+      - { op: set, var: stage, value: "'approved'" }
+      - { op: set, var: approver, value: "'bob'" }
+      - { op: set, var: approved_amount, value: "amount" }
+  - name: edit_amount
+    actor: alice
+    guard: stage == 'pending' or stage == 'approved'
+    effects:
+      - { op: set, var: amount, value: "100" }
+  - name: execute
+    actor: executor
+    guard: stage == 'approved'
+    effects:
+      - { op: set, var: stage, value: "'executed'" }
+      - { op: set, var: executed_amount, value: "amount" }
+  - name: add_comment
+    actor: bob
+    guard: comments < 6
+    effects:
+      - { op: set, var: comments, value: "comments + 1" }
+  - name: ping_reviewer
+    actor: bob
+    guard: pings < 6
+    effects:
+      - { op: set, var: pings, value: "pings + 1" }
+  - name: view_request
+    actor: bob
+    guard: views < 6
+    effects:
+      - { op: set, var: views, value: "views + 1" }
+  - name: save_snapshot
+    actor: executor
+    guard: snapshots < 6
+    effects:
+      - { op: set, var: snapshots, value: "snapshots + 1" }
+  - name: sync_erp
+    actor: ops
+    guard: erp_syncs < 6
+    effects:
+      - { op: set, var: erp_syncs, value: "erp_syncs + 1" }
+  - name: index_search
+    actor: ops
+    guard: search_indexes < 6
+    effects:
+      - { op: set, var: search_indexes, value: "search_indexes + 1" }
+  - name: notify_slack
+    actor: ops
+    guard: slack_notices < 6
+    effects:
+      - { op: set, var: slack_notices, value: "slack_notices + 1" }
+  - name: export_audit
+    actor: ops
+    guard: audit_exports < 6
+    effects:
+      - { op: set, var: audit_exports, value: "audit_exports + 1" }
+invariants:
+  - name: approved_amount_matches_executed
+    kind: safety
+    severity: critical
+    expr: stage != 'executed' or (executed_amount == approved_amount and approver != requester)

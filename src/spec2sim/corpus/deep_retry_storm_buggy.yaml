@@ -1,0 +1,36 @@
+name: deep_retry_storm_buggy
+description: Circuit-breaker bypass only triggers after 7 sequential retry/tick steps (tests shallow-bound honesty).
+limits:
+  max_clock: 10
+state:
+  failures: { type: int, initial: 0, min: 0 }
+  backoff_until: { type: int, initial: 0, min: 0 }
+  breaker_open: { type: bool, initial: false }
+  upstream_calls: { type: int, initial: 0, min: 0 }
+actors:
+  - { id: client, role: client }
+  - { id: env, role: environment }
+actions:
+  - name: call_and_fail
+    actor: client
+    guard: clock >= backoff_until and failures < 6
+    effects:
+      - { op: set, var: upstream_calls, value: "upstream_calls + 1" }
+      - { op: set, var: failures, value: "failures + 1" }
+      - { op: set, var: backoff_until, value: "clock + 1" }
+      - { op: set, var: breaker_open, value: "failures >= 5" }
+  - name: probe_bypass
+    actor: client
+    guard: breaker_open and clock >= backoff_until
+    effects:
+      - { op: set, var: upstream_calls, value: "upstream_calls + 1" }
+  - name: tick
+    actor: env
+    progress: false
+    effects:
+      - { op: advance_clock, by: "1" }
+invariants:
+  - name: breaker_caps_upstream_calls
+    kind: safety
+    severity: high
+    expr: upstream_calls <= 5
