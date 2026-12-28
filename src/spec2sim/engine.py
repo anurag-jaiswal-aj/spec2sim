@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from spec2sim.expr import (
+    DEFAULT_MAX_TOTAL_ELEMENTS,
     CompiledExpr,
     EvalLimits,
     ExprError,
@@ -162,9 +163,6 @@ class EnumeratedSteps:
     truncated: bool
     bounds_hit: frozenset[str]
     eval_violation: ViolationInfo | None = None
-
-
-DEFAULT_MAX_TOTAL_ELEMENTS = 4096
 
 
 def deep_clone(
@@ -849,6 +847,15 @@ def apply_step(
     resolved_msg_kind = step.msg_kind
     resolved_msg_payload = deep_clone(step.msg_payload) if step.msg_payload is not None else None
 
+    def _rollback() -> None:
+        nonlocal new_vars, new_clock, inflight_list, next_msg_id, spawn_map, truncated_by_bound
+        new_vars = deep_clone(state.vars)
+        new_clock = state.clock
+        inflight_list = list(state.inflight)
+        next_msg_id = state.next_msg_id
+        spawn_map = dict(state.spawn_counts)
+        truncated_by_bound = False
+
     def _find_msg_index(msg_id: int | None) -> int:
         if msg_id is None:
             raise ReplayError("Message step missing msg_id")
@@ -1094,13 +1101,21 @@ def apply_step(
                         detail=str(exc),
                     )
                     # Roll back partial effect mutations so state_after stays atomic.
-                    new_vars = deep_clone(state.vars)
-                    new_clock = state.clock
-                    inflight_list = list(state.inflight)
-                    next_msg_id = state.next_msg_id
-                    spawn_map = dict(state.spawn_counts)
-                    truncated_by_bound = False
+                    _rollback()
                     break
+
+            if violation is None:
+                try:
+                    new_vars = deep_clone(new_vars)
+                except ExprError as exc:
+                    violation = ViolationInfo(
+                        invariant=f"effect:{ca.spec.name}",
+                        kind="safety",
+                        severity="high",
+                        reason="eval_error",
+                        detail=str(exc),
+                    )
+                    _rollback()
 
         if consumed_msg is not None:
             note = (
@@ -1122,6 +1137,24 @@ def apply_step(
     if violation is None:
         violation = _check_state_invariants(compiled, next_state, prev_state=state, step=step)
 
+    try:
+        state_hash_after = state_hash(compiled, next_state)
+        state_after_snapshot = deep_clone(next_state.vars)
+    except ExprError as exc:
+        owner = f"effect:{step.action}" if step.kind == "action" and step.action else step.kind
+        violation = ViolationInfo(
+            invariant=owner,
+            kind="safety",
+            severity="high",
+            reason="eval_error",
+            detail=str(exc),
+        )
+        next_state = state
+        new_clock = state.clock
+        truncated_by_bound = False
+        state_hash_after = state_hash(compiled, state)
+        state_after_snapshot = deep_clone(state.vars)
+
     trace_step = TraceStep(
         index=step_index,
         kind=step.kind,
@@ -1136,8 +1169,8 @@ def apply_step(
         clock_before=clock_before,
         clock_after=new_clock,
         reordered=step.reordered,
-        state_hash_after=state_hash(compiled, next_state),
-        state_after=deep_clone(next_state.vars),
+        state_hash_after=state_hash_after,
+        state_after=state_after_snapshot,
         note=note,
     )
     return StepOutcome(

@@ -14,6 +14,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from spec2sim.expr import (
+    DEFAULT_MAX_FLOAT_ABS,
+    DEFAULT_MAX_TOTAL_ELEMENTS,
     RESERVED_EXPR_NAMES,
     CompiledExpr,
     ExprError,
@@ -59,6 +61,8 @@ def _check_json_safe(value: Any, *, max_depth: int = 16, _depth: int = 0) -> Non
     if vt is float:
         if not math.isfinite(value):
             raise ValueError(f"Non-finite float is disallowed: {value!r}")
+        if abs(value) > DEFAULT_MAX_FLOAT_ABS:
+            raise ValueError(f"Float magnitude exceeds limit {DEFAULT_MAX_FLOAT_ABS}: {value}")
         return
     if vt is list:
         for item in value:
@@ -71,6 +75,21 @@ def _check_json_safe(value: Any, *, max_depth: int = 16, _depth: int = 0) -> Non
             _check_json_safe(v, max_depth=max_depth, _depth=_depth + 1)
         return
     raise ValueError(f"Unsupported value type: {vt.__name__}")
+
+
+def _check_total_elements(value: Any, _budget: list[int]) -> None:
+    _budget[0] -= 1
+    if _budget[0] < 0:
+        raise ValueError(
+            f"Initial state total element count exceeds limit {DEFAULT_MAX_TOTAL_ELEMENTS}"
+        )
+    vt = type(value)
+    if vt is list or vt is tuple:
+        for item in value:
+            _check_total_elements(item, _budget)
+    elif vt is dict:
+        for v in value.values():
+            _check_total_elements(v, _budget)
 
 
 def _check_var_value(var_name: str, spec: StateVar, value: Any) -> None:
@@ -396,9 +415,12 @@ class SimSpec(_StrictModel):
     @model_validator(mode="after")
     def _validate_spec(self) -> SimSpec:
         # 1. Validate unique identifiers & initial values.
+        # Reserve 1 slot for the outer state.vars dict to match deep_clone(state.vars).
+        init_budget = [DEFAULT_MAX_TOTAL_ELEMENTS - 1]
         for var_name, var_spec in self.state.items():
             _check_ident(var_name, "state var")
             _check_var_value(var_name, var_spec, var_spec.initial)
+            _check_total_elements(var_spec.initial, init_budget)
 
         actor_ids: set[str] = set()
         for actor in self.actors:

@@ -1,5 +1,5 @@
 name: deep_retry_storm_buggy
-description: Circuit-breaker bypass only triggers after 7 sequential retry/tick steps (tests shallow-bound honesty).
+description: Circuit-breaker bypass only triggers after 11 sequential retry/tick steps (tests shallow-bound honesty).
 limits:
   max_clock: 10
 state:

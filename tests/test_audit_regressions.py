@@ -693,3 +693,115 @@ def test_v021_duplicate_clip_send_delay_clock_grounding_and_bench_out(tmp_path: 
     assert (
         cli_main(["bench", "--max-depth", "4", "--max-states", "20", "--out", str(tmp_path)]) == 2
     )
+
+
+def test_v022_shared_eval_budget_load_bounds_and_atomic_state_cap() -> None:
+    from spec2sim.bench import CORPUS_DIR
+    from spec2sim.expr import EvalLimits, eval_expr
+    from spec2sim.ir import load_spec_file
+
+    # 1. Shared _budget stops [a, a] and distinct([a, a]) amplification in one eval_expr().
+    big = [[i for i in range(49)] for _ in range(50)]  # 1 + 50 * 50 = 2501 elements
+    with pytest.raises(ExprError, match="total element count"):
+        eval_expr(compile_expr("[a, a]"), {"a": big})
+    with pytest.raises(ExprError, match="total element count"):
+        eval_expr(compile_expr("distinct([a, a])"), {"a": big})
+
+    # 2. ast.List, ast.Dict, and list Add decrement the shared per-eval_expr() budget.
+    with pytest.raises(ExprError, match="total element count"):
+        eval_expr(compile_expr("[1, 2, 3, 4]"), {}, limits=EvalLimits(max_total_elements=4))
+    with pytest.raises(ExprError, match="total element count"):
+        eval_expr(
+            compile_expr("{'a': 1, 'b': 2, 'c': 3}"),
+            {},
+            limits=EvalLimits(max_total_elements=3),
+        )
+    with pytest.raises(ExprError, match="total element count"):
+        eval_expr(
+            compile_expr("a + b"),
+            {"a": [1, 2], "b": [3, 4]},
+            limits=EvalLimits(max_total_elements=10),
+        )
+
+    # 3. _check_json_safe enforces DEFAULT_MAX_FLOAT_ABS at load time.
+    for bad_val in (1e20, -1e20, [1e20]):
+        var_type = "list" if isinstance(bad_val, list) else "float"
+        with pytest.raises(SpecValidationError, match="Float magnitude"):
+            _load(
+                {
+                    "name": "huge_float_init",
+                    "state": {"x": {"type": var_type, "initial": bad_val}},
+                    "actors": [{"id": "c", "role": "client"}],
+                    "actions": [{"name": "noop", "actor": "c"}],
+                    "invariants": [{"name": "ok", "expr": "true"}],
+                }
+            )
+    with pytest.raises(SpecValidationError, match="Float magnitude"):
+        _load(
+            {
+                "name": "huge_float_param",
+                "state": {"x": {"type": "int", "initial": 0}},
+                "actors": [{"id": "c", "role": "client"}],
+                "actions": [{"name": "go", "actor": "c", "params": {"p": {"values": [1e20]}}}],
+                "invariants": [{"name": "ok", "expr": "true"}],
+            }
+        )
+
+    # 4. Cross-variable initial state exceeding 4096 total elements rejected at load time.
+    half = [[i for i in range(49)] for _ in range(49)]  # 1 + 49 * 50 = 2451 elements each
+    with pytest.raises(SpecValidationError, match="Initial state total element count"):
+        _load(
+            {
+                "name": "huge_init_total",
+                "state": {
+                    "a": {"type": "list", "initial": half},
+                    "b": {"type": "list", "initial": half},
+                },
+                "actors": [{"id": "c", "role": "client"}],
+                "actions": [{"name": "noop", "actor": "c"}],
+                "invariants": [{"name": "ok", "expr": "true"}],
+            }
+        )
+
+    # 5. Cross-variable runtime update > 4096 returns eval_error atomically (never crashes).
+    part_a = [[i for i in range(44)] for _ in range(40)]  # 1801 elements
+    chunk = [[i for i in range(39)] for _ in range(40)]  # 1601 elements
+    spec_rt = _load(
+        {
+            "name": "rt_total_cap",
+            "state": {
+                "a": {"type": "list", "initial": part_a},
+                "chunk": {"type": "list", "initial": chunk},
+                "c": {"type": "list", "initial": []},
+            },
+            "actors": [{"id": "u", "role": "client"}],
+            "actions": [
+                {
+                    "name": "copy_chunk",
+                    "actor": "u",
+                    "effects": [{"op": "set", "var": "c", "value": "chunk"}],
+                }
+            ],
+            "invariants": [{"name": "ok", "expr": "true"}],
+        }
+    )
+    compiled_rt = compile_spec(spec_rt)
+    out_rt = apply_step(
+        compiled_rt,
+        initial_state(compiled_rt),
+        CandidateStep(kind="action", action="copy_chunk", actor="u", params={}),
+        step_index=0,
+    )
+    assert out_rt.violation is not None
+    assert out_rt.violation.reason == "eval_error"
+    assert "total element count" in out_rt.violation.detail
+    assert out_rt.trace_step.state_after["c"] == []
+
+    res_rt = verify_spec(spec_rt, SearchConfig(strategy="bfs", max_states=10, max_depth=2))
+    assert res_rt.status == "violated"
+    assert res_rt.violation is not None
+    assert res_rt.violation.info.reason == "eval_error"
+
+    # 6. deep_retry_storm_buggy description matches real 11-step witness.
+    retry_spec = load_spec_file(CORPUS_DIR / "deep_retry_storm_buggy.yaml")
+    assert "11 sequential retry/tick steps" in retry_spec.description

@@ -634,6 +634,14 @@ def eval_expr(
 ) -> Any:
     """Evaluate a pre-compiled expression in ``env`` with strict safety checks."""
     eff_limits = limits or EvalLimits()
+    _budget = [eff_limits.max_total_elements]
+
+    def _spend(amount: int = 1) -> None:
+        _budget[0] -= amount
+        if _budget[0] < 0:
+            raise ExprError(
+                f"Value total element count exceeds limit {eff_limits.max_total_elements}"
+            )
 
     def _eval(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
@@ -654,7 +662,7 @@ def eval_expr(
                 return _LITERAL_NAMES[node.id]
             if node.id not in env:
                 raise ExprError(f"Unknown identifier: {node.id!r}")
-            return _clone_value(env[node.id], eff_limits)
+            return _clone_value(env[node.id], eff_limits, _budget=_budget)
 
         if isinstance(node, ast.BoolOp):
             if isinstance(node.op, ast.And):
@@ -720,6 +728,7 @@ def eval_expr(
                         raise ExprError(
                             f"List concatenation exceeds limit {eff_limits.max_collection_len}"
                         )
+                    _spend(1 + len(left) + len(right))
                     return [*left, *right]
                 raise ExprError(
                     f"Operator '+' unsupported for {type(left).__name__} and {type(right).__name__}"
@@ -804,16 +813,19 @@ def eval_expr(
 
         if isinstance(node, ast.List | ast.Tuple):
             items = [_eval(elt) for elt in node.elts]
+            _spend(1 + len(items))
             return _check_seq_bound(items, eff_limits)
 
         if isinstance(node, ast.Dict):
             out_dict: dict[str, Any] = {}
+            _spend(1)
             for key_node, val_node in zip(node.keys, node.values, strict=True):
                 assert key_node is not None
                 key_val = _eval(key_node)
                 if type(key_val) is not str:
                     raise ExprError("Dict literal keys must be strings")
                 out_dict[key_val] = _eval(val_node)
+                _spend(1)
                 if len(out_dict) > eff_limits.max_collection_len:
                     raise ExprError(
                         f"Mapping size {len(out_dict)} exceeds limit "
@@ -854,7 +866,7 @@ def eval_expr(
             assert isinstance(node.func, ast.Name)
             fn = SAFE_FUNCTIONS[node.func.id]
             args = [_eval(arg) for arg in node.args]
-            return _clone_value(fn(args, eff_limits), eff_limits)
+            return _clone_value(fn(args, eff_limits), eff_limits, _budget=_budget)
 
         raise ExprError(f"Unsupported AST node at evaluation time: {type(node).__name__}")
 
