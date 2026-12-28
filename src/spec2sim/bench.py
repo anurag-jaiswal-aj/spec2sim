@@ -95,7 +95,7 @@ def run_benchmark(
     corpus_dir: Path | None = None,
 ) -> BenchmarkReport:
     """Execute the seeded corpus under ``config`` and report honest counts."""
-    eff_cfg = config or SearchConfig(strategy="hybrid", max_states=10_000, max_depth=14, seed=0)
+    eff_cfg = config or SearchConfig(strategy="hybrid", max_states=10_000, max_depth=16, seed=0)
     root = corpus_dir or CORPUS_DIR
     entries = load_corpus_manifest(root)
 
@@ -114,12 +114,7 @@ def run_benchmark(
         spec = load_spec_file(root / entry.file)
         case_cfg = eff_cfg
         if eff_cfg.strategy == "hybrid" and entry.preferred_strategy is not None:
-            case_cfg = eff_cfg.model_copy(
-                update={
-                    "strategy": entry.preferred_strategy,
-                    "max_depth": max(eff_cfg.max_depth, 25),
-                }
-            )
+            case_cfg = eff_cfg.model_copy(update={"strategy": entry.preferred_strategy})
         res = verify_spec(spec, case_cfg)
         actual_inv = res.violation.info.invariant if res.violation is not None else None
         raw_len = len(res.violation.raw_trace.steps) if res.violation is not None else None
@@ -165,8 +160,12 @@ def run_benchmark(
 
 def format_benchmark_table(report: BenchmarkReport) -> str:
     """Render a compact, readable summary table for CLI output."""
+    has_override = any(c.strategy_used != report.strategy for c in report.cases)
+    strat_hdr = (
+        f"{report.strategy} (per-case override shown in STRAT)" if has_override else report.strategy
+    )
     lines = [
-        f"Spec2Sim Benchmark (strategy={report.strategy}, max_states={report.max_states}, "
+        f"Spec2Sim Benchmark (strategy={strat_hdr}, max_states={report.max_states}, "
         f"max_depth={report.max_depth}, seed={report.seed})",
         "",
         f"{'SPEC':<34} {'STRAT':<8} {'EXPECTED':<10} {'ACTUAL':<12} {'OUTCOME':<14} "

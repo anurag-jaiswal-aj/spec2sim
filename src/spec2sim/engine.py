@@ -53,6 +53,7 @@ class Message:
     payload: dict[str, Any]
     sent_at: int
     ready_at: int
+    deliveries: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +153,7 @@ class StepOutcome:
     trace_step: TraceStep
     violation: ViolationInfo | None
     bounds_hit: frozenset[str]
+    truncated_by_bound: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +218,7 @@ def canonical_key(compiled: CompiledSpec, state: StateSnapshot) -> str:
                 _encode_canonical(msg.payload),
                 msg.sent_at,
                 msg.ready_at,
+                msg.deliveries,
                 spawn_map.get(msg.root_id, 0),
             ],
             separators=(",", ":"),
@@ -245,6 +248,7 @@ def canonical_key(compiled: CompiledSpec, state: StateSnapshot) -> str:
                     _encode_canonical(m.payload),
                     m.sent_at,
                     m.ready_at,
+                    m.deliveries,
                     spawn_map.get(m.root_id, 0),
                 ]
                 for m in ordered_msgs
@@ -258,6 +262,7 @@ def canonical_key(compiled: CompiledSpec, state: StateSnapshot) -> str:
                     _encode_canonical(m.payload),
                     m.sent_at,
                     m.ready_at,
+                    m.deliveries,
                     spawn_map.get(m.root_id, 0),
                 ]
                 for m in msgs
@@ -375,7 +380,8 @@ def _action_env(
     if msg is not None:
         env["msg"] = deep_clone(msg.payload)
         env["msg_id"] = msg.msg_id
-        env["msg_deliveries"] = 1
+        # 1 for the original message; 2, 3, ... for each duplicated redelivery copy.
+        env["msg_deliveries"] = msg.deliveries
         env["msg_sent_at"] = msg.sent_at
     return env
 
@@ -507,25 +513,29 @@ def _check_state_invariants(
                         f"{type(applies).__name__}, not bool"
                     ),
                 )
-            if applies and not _has_enabled_progress_action(
-                compiled, state, ignore_bounds=ignore_bounds_for_deadlock
-            ):
-                return ViolationInfo(
-                    invariant=inv.name,
-                    kind=inv.kind,
-                    severity=inv.severity,
-                    reason="deadlock",
-                    detail=(
-                        f"Deadlock invariant {inv.name!r} violated: no enabled progress action "
-                        f"while ({inv.expr}) holds"
-                    ),
+            if applies:
+                has_progress, guard_err = _has_enabled_progress_action(
+                    compiled, state, ignore_bounds=ignore_bounds_for_deadlock
                 )
+                if guard_err is not None:
+                    return guard_err
+                if not has_progress:
+                    return ViolationInfo(
+                        invariant=inv.name,
+                        kind=inv.kind,
+                        severity=inv.severity,
+                        reason="deadlock",
+                        detail=(
+                            f"Deadlock invariant {inv.name!r} violated: no enabled progress action "
+                            f"while ({inv.expr}) holds"
+                        ),
+                    )
     return None
 
 
 def _has_enabled_progress_action(
     compiled: CompiledSpec, state: StateSnapshot, *, ignore_bounds: bool
-) -> bool:
+) -> tuple[bool, ViolationInfo | None]:
     for ca in compiled.actions:
         if not ca.spec.progress:
             continue
@@ -535,11 +545,18 @@ def _has_enabled_progress_action(
                     compiled, state, ca.spec.on_message.channel, ca.spec.on_message.kind
                 )
                 for msg, _ in eligible:
-                    if _guard_enabled(compiled, ca, state, params, msg, ignore_bounds):
-                        return True
-            elif _guard_enabled(compiled, ca, state, params, None, ignore_bounds):
-                return True
-    return False
+                    enabled, err = _guard_enabled(compiled, ca, state, params, msg, ignore_bounds)
+                    if err is not None:
+                        return False, err
+                    if enabled:
+                        return True, None
+            else:
+                enabled, err = _guard_enabled(compiled, ca, state, params, None, ignore_bounds)
+                if err is not None:
+                    return False, err
+                if enabled:
+                    return True, None
+    return False, None
 
 
 def _guard_enabled(
@@ -549,19 +566,33 @@ def _guard_enabled(
     params: dict[str, ScalarValue],
     msg: Message | None,
     ignore_bounds: bool,
-) -> bool:
+) -> tuple[bool, ViolationInfo | None]:
     env = _action_env(state, params, msg)
     try:
         guard_val = eval_expr(ca.guard, env, limits=compiled.eval_limits)
-    except ExprError:
-        # Let normal step enumeration surface eval errors cleanly.
-        return True
-    if not is_exact_bool(guard_val) or not guard_val:
-        return False
+    except ExprError as exc:
+        return False, ViolationInfo(
+            invariant=f"guard:{ca.spec.name}",
+            kind="safety",
+            severity="high",
+            reason="eval_error",
+            detail=f"Guard error in action {ca.spec.name!r}: {exc}",
+        )
+    if not is_exact_bool(guard_val):
+        return False, ViolationInfo(
+            invariant=f"guard:{ca.spec.name}",
+            kind="safety",
+            severity="high",
+            reason="eval_error",
+            detail=(
+                f"Guard in action {ca.spec.name!r} returned {type(guard_val).__name__}, not bool"
+            ),
+        )
+    if not guard_val:
+        return False, None
     if ignore_bounds:
-        return True
-    # Respect max_clock only when not ignoring bounds.
-    return not _would_hit_clock_bound(compiled, ca, state, params, msg)
+        return True, None
+    return (not _would_hit_clock_bound(compiled, ca, state, params, msg)), None
 
 
 def _would_hit_clock_bound(
@@ -781,6 +812,7 @@ def apply_step(
 ) -> StepOutcome:
     """Apply one validated ``CandidateStep`` to ``state`` and check invariants."""
     bounds_hit: set[str] = set()
+    truncated_by_bound = False
     clock_before = state.clock
     new_vars = deep_clone(state.vars)
     new_clock = state.clock
@@ -834,6 +866,7 @@ def apply_step(
             payload=deep_clone(orig.payload),
             sent_at=orig.sent_at,
             ready_at=orig.ready_at,
+            deliveries=used + 2,
         )
         next_msg_id += 1
         spawn_map[orig.root_id] = used + 1
@@ -862,6 +895,7 @@ def apply_step(
             payload=deep_clone(orig.payload),
             sent_at=orig.sent_at,
             ready_at=orig.ready_at + delta,
+            deliveries=orig.deliveries,
         )
         note = f"delayed msg#{orig.msg_id} by +{delta} on {orig.channel}"
 
@@ -992,9 +1026,11 @@ def apply_step(
                             bounds_hit.add(
                                 f"max_inflight_total={compiled.spec.limits.max_inflight_total}"
                             )
+                            truncated_by_bound = True
                             continue
                         if ch_count >= ch.max_inflight:
                             bounds_hit.add(f"channel.{ch.name}.max_inflight={ch.max_inflight}")
+                            truncated_by_bound = True
                             continue
                         payload = {
                             k: eval_expr(pe, env, limits=compiled.eval_limits)
@@ -1029,6 +1065,13 @@ def apply_step(
                         reason=reason,
                         detail=str(exc),
                     )
+                    # Roll back partial effect mutations so state_after stays atomic.
+                    new_vars = deep_clone(state.vars)
+                    new_clock = state.clock
+                    inflight_list = list(state.inflight)
+                    next_msg_id = state.next_msg_id
+                    spawn_map = dict(state.spawn_counts)
+                    truncated_by_bound = False
                     break
 
         if consumed_msg is not None:
@@ -1074,6 +1117,7 @@ def apply_step(
         trace_step=trace_step,
         violation=violation,
         bounds_hit=frozenset(bounds_hit),
+        truncated_by_bound=truncated_by_bound,
     )
 
 

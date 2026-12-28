@@ -52,11 +52,25 @@ def test_mermaid_markdown_and_json_honesty() -> None:
     md_inc = render_markdown_report(fixed, res_inc)
     assert "Inconclusive" in md_inc
 
-    # Vacuous exhausted check (0 actions hit) MUST warn loudly.
-    res_vac = verify_spec(fixed, SearchConfig(strategy="bfs", max_states=100, max_depth=0))
+    # Vacuous exhausted check (genuinely 0 actions enabled) MUST warn loudly.
+    vac_spec = load_spec_file(CORPUS_DIR / "payment_idempotency_fixed.yaml").model_copy(deep=True)
+    vac_json = vac_spec.model_dump(mode="json")
+    for act in vac_json["actions"]:
+        act["guard"] = "false"
+    from spec2sim.ir import parse_spec_text
+
+    res_vac = verify_spec(
+        parse_spec_text(json.dumps(vac_json), fmt="json"),
+        SearchConfig(strategy="bfs", max_states=100, max_depth=5),
+    )
     assert res_vac.status == "exhausted"
-    md_vac = render_markdown_report(fixed, res_vac)
+    md_vac = render_markdown_report(vac_spec, res_vac)
     assert "VACUOUS CHECK" in md_vac
+
+    # max_depth=0 MUST return limit_reached, NEVER exhausted!
+    res_d0 = verify_spec(fixed, SearchConfig(strategy="bfs", max_states=100, max_depth=0))
+    assert res_d0.status == "limit_reached"
+    assert "max_depth=0" in res_d0.limits_hit
 
 
 def test_generated_pytest_regression_fails_buggy_and_passes_fixed(tmp_path: Path) -> None:
@@ -147,14 +161,14 @@ def test_cli_exit_codes_and_artifacts(tmp_path: Path, capsys: pytest.CaptureFixt
     assert cli_main(["verify", str(fixed_path), "--strategy", "bfs", "--max-states", "1"]) == 3
 
     bench_json = tmp_path / "bench.json"
-    assert cli_main(["bench", "--max-depth", "14", "--out", str(bench_json)]) == 0
+    assert cli_main(["bench", "--max-depth", "16", "--out", str(bench_json)]) == 0
     out_text = capsys.readouterr().out
     assert "Summary:" in out_text
     assert json.loads(bench_json.read_text(encoding="utf-8"))["total_cases"] == 15
 
 
 def test_benchmark_standard_and_shallow_honesty() -> None:
-    std = run_benchmark(SearchConfig(strategy="hybrid", max_states=10_000, max_depth=14, seed=0))
+    std = run_benchmark(SearchConfig(strategy="hybrid", max_states=10_000, max_depth=16, seed=0))
     table = format_benchmark_table(std)
     assert std.total_cases == 15
     assert std.caught == 9, table
@@ -170,9 +184,11 @@ def test_benchmark_standard_and_shallow_honesty() -> None:
         assert sc.raw_trace_len is not None and sc.minimized_trace_len is not None
         assert sc.minimized_trace_len < sc.raw_trace_len, table
 
-    # Shallow bound MUST honestly miss deep_retry_storm_buggy!
+    # Shallow bound MUST honestly report inconclusive (limit_reached), NEVER false exhausted!
     shallow = run_benchmark(SearchConfig(strategy="bfs", max_states=500, max_depth=4, seed=0))
     deep_case = next(c for c in shallow.cases if c.spec_name == "deep_retry_storm_buggy")
-    assert deep_case.outcome == "missed"
+    assert deep_case.actual_status == "limit_reached"
+    assert deep_case.outcome == "inconclusive"
     assert "max_depth=4" in deep_case.limits_hit
-    assert shallow.missed >= 1
+    assert shallow.missed == 0
+    assert shallow.inconclusive >= 3

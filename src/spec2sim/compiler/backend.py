@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import urllib.parse
 from collections import deque
 from pathlib import Path
 from typing import Any, Protocol
@@ -60,9 +61,13 @@ def resolve_model(cli_model: str | None = None) -> str:
 
 
 def _redact(text: str, secret: str) -> str:
-    if secret and len(secret) >= 6:
-        return text.replace(secret, "[REDACTED]")
-    return text
+    if not secret or len(secret) < 6:
+        return text
+    out = text.replace(secret, "[REDACTED]")
+    encoded = urllib.parse.quote(secret, safe="")
+    if encoded != secret:
+        out = out.replace(encoded, "[REDACTED]")
+    return out
 
 
 def _load_dotenv_if_configured(dotenv_path: Path | None) -> None:

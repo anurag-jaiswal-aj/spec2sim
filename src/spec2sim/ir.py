@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
@@ -169,6 +170,13 @@ class StateVar(_StrictModel):
     max_len: StrictInt | None = Field(default=None, ge=0, le=256)
     allowed: list[ScalarValue] | None = None
     description: str = Field(default="", max_length=500)
+
+    @field_validator("min", "max", mode="before")
+    @classmethod
+    def _reject_bool_bounds(cls, value: Any) -> Any:
+        if type(value) is bool:
+            raise ValueError("StateVar min/max must be numeric (not bool)")
+        return value
 
     @model_validator(mode="after")
     def _check_bounds(self) -> StateVar:
@@ -423,12 +431,7 @@ class SimSpec(_StrictModel):
             inv_names.add(inv.name)
 
         def _check_source_ref(ref: SourceRef | None, owner: str) -> None:
-            if (
-                ref is not None
-                and ref.clause_id is not None
-                and clause_ids
-                and (ref.clause_id not in clause_ids)
-            ):
+            if ref is not None and ref.clause_id is not None and ref.clause_id not in clause_ids:
                 raise ValueError(f"{owner} references unknown source clause_id {ref.clause_id!r}")
 
         def _compile_and_check(
@@ -451,6 +454,18 @@ class SimSpec(_StrictModel):
                 for root, attr in compiled.attr_accesses:
                     if root == "prev" and attr not in valid_prev:
                         raise ValueError(f"{owner} accesses unknown prev field {attr!r}")
+                for node in ast.walk(compiled.tree):
+                    if (
+                        isinstance(node, ast.Subscript)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id == "prev"
+                        and isinstance(node.slice, ast.Constant)
+                        and type(node.slice.value) is str
+                        and node.slice.value not in valid_prev
+                    ):
+                        raise ValueError(
+                            f"{owner} accesses unknown prev field {node.slice.value!r}"
+                        )
             return compiled
 
         base_state_names = frozenset(self.state.keys()) | {"clock"}

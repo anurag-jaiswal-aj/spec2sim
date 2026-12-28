@@ -241,6 +241,7 @@ def _run_bfs(
         node = queue.popleft()
         if node.depth >= tracker.config.max_depth:
             tracker.limits_hit.add(f"max_depth={tracker.config.max_depth}")
+            tracker.truncated_any = True
             continue
 
         enum = enumerate_steps(compiled, node.state)
@@ -260,6 +261,8 @@ def _run_bfs(
             tracker.record_step(cand)
             outcome = apply_step(compiled, node.state, cand, step_index=node.depth)
             tracker.limits_hit.update(outcome.bounds_hit)
+            if outcome.truncated_by_bound:
+                tracker.truncated_any = True
             next_steps = [*node.steps, outcome.trace_step]
             next_depth = node.depth + 1
             if next_depth > tracker.max_depth_reached:
@@ -390,7 +393,7 @@ def verify_spec(
     if eff_cfg.max_depth == 0:
         tracker.states_explored = 1
         tracker.limits_hit.add("max_depth=0")
-        return tracker.build_result("exhausted")
+        return tracker.build_result("limit_reached")
 
     if eff_cfg.strategy == "bfs":
         status, vio, _ = _run_bfs(compiled, init, tracker, state_budget=eff_cfg.max_states)

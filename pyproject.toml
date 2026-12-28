@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "spec2sim"
-version = "0.1.0"
+version = "0.1.1"
 description = "Compile system specs into sandboxed executable state machines, attack them with bounded model checking and fault simulation, and emit verified minimized counterexamples."
 readme = "README.md"
 requires-python = ">=3.11"

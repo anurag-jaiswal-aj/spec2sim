@@ -22,6 +22,7 @@ from spec2sim.compiler import (
     propose_and_verify_cegis,
     resolve_model,
 )
+from spec2sim.compiler.clauses import MAX_PROSE_BYTES
 from spec2sim.ir import SpecValidationError, load_spec_file
 from spec2sim.report import (
     render_json_report,
@@ -146,7 +147,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default="hybrid",
     )
     p_bench.add_argument("--max-states", type=int, default=10_000)
-    p_bench.add_argument("--max-depth", type=int, default=14)
+    p_bench.add_argument("--max-depth", type=int, default=16)
     p_bench.add_argument("--timeout", type=float, default=10.0)
     p_bench.add_argument("--seed", type=int, default=0)
     p_bench.add_argument("--out", type=Path, default=None, help="Write JSON benchmark report.")
@@ -285,7 +286,22 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         print(f"ERROR: prose file not found: {args.prose}", file=sys.stderr)
         return 2
     try:
-        markdown_text = args.prose.read_text(encoding="utf-8")
+        size = args.prose.stat().st_size
+        if size > MAX_PROSE_BYTES:
+            print(
+                f"ERROR: prose file size ({size} bytes) exceeds limit ({MAX_PROSE_BYTES})",
+                file=sys.stderr,
+            )
+            return 2
+        with args.prose.open("rb") as fh:
+            raw_bytes = fh.read(MAX_PROSE_BYTES + 1)
+        if len(raw_bytes) > MAX_PROSE_BYTES:
+            print(
+                f"ERROR: prose file grew beyond limit ({MAX_PROSE_BYTES} bytes)",
+                file=sys.stderr,
+            )
+            return 2
+        markdown_text = raw_bytes.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"ERROR: failed reading prose file: {exc}", file=sys.stderr)
         return 2

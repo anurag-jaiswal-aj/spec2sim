@@ -304,3 +304,261 @@ def test_write_text_file_guards(tmp_path: Path) -> None:
         write_text_file(Path("bad\x00name.txt"), "hi")
     with pytest.raises(ValueError, match="not a regular file"):
         write_text_file(tmp_path, "hi")
+
+
+def test_v011_max_depth_and_send_inflight_clip_return_limit_reached() -> None:
+    # 1. max_depth truncation must NEVER return exhausted!
+    from spec2sim.bench import CORPUS_DIR
+    from spec2sim.ir import load_spec_file
+
+    lease_bug = load_spec_file(CORPUS_DIR / "lease_expiry_stale_write_buggy.yaml")
+    res_d4 = verify_spec(lease_bug, SearchConfig(strategy="bfs", max_states=10_000, max_depth=4))
+    assert res_d4.status == "limit_reached"
+    assert "max_depth=4" in res_d4.limits_hit
+
+    res_d0 = verify_spec(lease_bug, SearchConfig(strategy="bfs", max_states=10_000, max_depth=0))
+    assert res_d0.status == "limit_reached"
+    assert "max_depth=0" in res_d0.limits_hit
+
+    # 2. SendEffect clipping at max_inflight_total must return limit_reached, NEVER exhausted!
+    clip_spec = _load(
+        {
+            "name": "send_clip",
+            "limits": {"max_inflight_total": 1},
+            "state": {"sent": {"type": "int", "initial": 0}, "done": {"type": "int", "initial": 0}},
+            "actors": [{"id": "a", "role": "client"}],
+            "channels": [{"name": "ch", "max_inflight": 4}],
+            "actions": [
+                {
+                    "name": "produce",
+                    "actor": "a",
+                    "guard": "sent == 0",
+                    "effects": [
+                        {"op": "set", "var": "sent", "value": "2"},
+                        {"op": "send", "channel": "ch", "kind": "m"},
+                        {"op": "send", "channel": "ch", "kind": "m"},
+                    ],
+                },
+                {
+                    "name": "consume",
+                    "actor": "a",
+                    "on_message": {"channel": "ch", "kind": "m"},
+                    "guard": "sent == 2",
+                    "effects": [{"op": "set", "var": "done", "value": "done + 1"}],
+                },
+            ],
+            "invariants": [{"name": "ok", "expr": "done <= 1"}],
+        }
+    )
+    res_clip = verify_spec(clip_spec, SearchConfig(strategy="bfs", max_states=100, max_depth=6))
+    assert res_clip.status == "limit_reached"
+    assert "max_inflight_total=1" in res_clip.limits_hit
+
+
+def test_v011_msg_deliveries_tracks_duplicate_attempt_count() -> None:
+    spec = _load(
+        {
+            "name": "dup_attempt",
+            "state": {
+                "sent": {"type": "bool", "initial": False},
+                "seen": {"type": "int", "initial": 0},
+            },
+            "actors": [{"id": "c", "role": "client"}],
+            "channels": [
+                {"name": "ch", "allow_duplicate": True, "max_redeliveries": 3, "max_inflight": 5}
+            ],
+            "actions": [
+                {
+                    "name": "send_one",
+                    "actor": "c",
+                    "guard": "not sent",
+                    "effects": [
+                        {"op": "set", "var": "sent", "value": "true"},
+                        {"op": "send", "channel": "ch", "kind": "m"},
+                    ],
+                },
+                {
+                    "name": "handle_retry",
+                    "actor": "c",
+                    "on_message": {"channel": "ch", "kind": "m"},
+                    "guard": "msg_deliveries >= 2",
+                    "effects": [{"op": "set", "var": "seen", "value": "msg_deliveries"}],
+                },
+            ],
+            "invariants": [{"name": "no_retry_seen", "expr": "seen == 0"}],
+        }
+    )
+    res = verify_spec(spec, SearchConfig(strategy="bfs", max_states=500, max_depth=6))
+    assert res.status == "violated"
+    assert res.violation is not None
+    assert "handle_retry" in res.coverage.actions_hit
+    verify_trace_strict(
+        compile_spec(spec), res.violation.minimized_trace, expected_invariant="no_retry_seen"
+    )
+
+
+def test_v011_no_deadlock_surfaces_guard_eval_error_even_at_max_depth() -> None:
+    spec = _load(
+        {
+            "name": "guard_err_dl",
+            "state": {"x": {"type": "int", "initial": 0}},
+            "actors": [{"id": "a", "role": "client"}],
+            "actions": [
+                {
+                    "name": "step",
+                    "actor": "a",
+                    "guard": "x == 0",
+                    "effects": [{"op": "set", "var": "x", "value": "1"}],
+                },
+                {
+                    "name": "boom",
+                    "actor": "a",
+                    "guard": "x == 1 and (1 / (x - 1)) == 0",
+                    "effects": [{"op": "set", "var": "x", "value": "2"}],
+                },
+            ],
+            "invariants": [{"name": "alive", "kind": "no_deadlock", "expr": "true"}],
+        }
+    )
+    res = verify_spec(spec, SearchConfig(strategy="bfs", max_states=100, max_depth=1))
+    assert res.status == "violated"
+    assert res.violation is not None
+    assert res.violation.info.reason == "eval_error"
+
+
+def test_v011_short_quotes_empty_source_clauses_bool_bounds_prev_subscript() -> None:
+    # 1-char / punctuation quote rejected!
+    md = "# Payment\n\nA client submits a payment order.\n"
+    clauses = split_markdown_clauses(md)
+    spec = _load(
+        {
+            "name": "short_quote",
+            "state": {"x": {"type": "int", "initial": 0}},
+            "actors": [{"id": "c", "role": "client"}],
+            "actions": [
+                {
+                    "name": "delete_everything",
+                    "actor": "c",
+                    "confidence": "explicit",
+                    "source": {"clause_id": "c1", "quote": "a"},
+                    "effects": [{"op": "set", "var": "x", "value": "1"}],
+                }
+            ],
+            "invariants": [
+                {
+                    "name": "always_safe",
+                    "confidence": "explicit",
+                    "source": {"clause_id": "c1", "quote": "."},
+                    "expr": "true",
+                }
+            ],
+            "source_clauses": [c.model_dump(mode="json") for c in clauses],
+        }
+    )
+    errs = verify_source_grounding(spec, clauses)
+    assert len(errs) == 2
+    assert all("too short" in e for e in errs)
+
+    # source.clause_id with empty source_clauses rejected!
+    with pytest.raises(SpecValidationError, match="unknown source clause_id"):
+        _load(
+            {
+                "name": "empty_clauses",
+                "state": {"x": {"type": "int", "initial": 0}},
+                "actors": [{"id": "c", "role": "client"}],
+                "actions": [
+                    {
+                        "name": "go",
+                        "actor": "c",
+                        "source": {"clause_id": "c1", "quote": "some quote"},
+                    }
+                ],
+                "invariants": [{"name": "ok", "expr": "true"}],
+            }
+        )
+
+    # bool in StateVar min/max rejected!
+    with pytest.raises(SpecValidationError, match="not bool"):
+        _load(
+            {
+                "name": "bool_minmax",
+                "state": {"x": {"type": "int", "initial": 0, "min": False, "max": True}},
+                "actors": [{"id": "c", "role": "client"}],
+                "actions": [{"name": "go", "actor": "c"}],
+                "invariants": [{"name": "ok", "expr": "true"}],
+            }
+        )
+
+    # prev["nonexistent"] rejected statically!
+    with pytest.raises(SpecValidationError, match="unknown prev field 'nonexistent'"):
+        _load(
+            {
+                "name": "prev_sub",
+                "state": {"x": {"type": "int", "initial": 0}},
+                "actors": [{"id": "c", "role": "client"}],
+                "actions": [{"name": "go", "actor": "c"}],
+                "invariants": [
+                    {"name": "t", "kind": "transition", "expr": "prev['nonexistent'] == 0"}
+                ],
+            }
+        )
+
+
+def test_v011_atomic_effect_rollback_float_bound_cli_prose_cap_and_redaction(
+    tmp_path: Path,
+) -> None:
+    # Atomic rollback on domain_violation!
+    spec = _load(
+        {
+            "name": "atomic_eff",
+            "state": {
+                "paid": {"type": "bool", "initial": False},
+                "balance": {"type": "int", "initial": 100, "min": 0},
+            },
+            "actors": [{"id": "c", "role": "client"}],
+            "actions": [
+                {
+                    "name": "bad_pay",
+                    "actor": "c",
+                    "effects": [
+                        {"op": "set", "var": "paid", "value": "true"},
+                        {"op": "set", "var": "balance", "value": "-5"},
+                    ],
+                }
+            ],
+            "invariants": [{"name": "ok", "expr": "true"}],
+        }
+    )
+    compiled = compile_spec(spec)
+    out = apply_step(
+        compiled,
+        initial_state(compiled),
+        CandidateStep(kind="action", action="bad_pay", actor="c", params={}),
+        step_index=0,
+    )
+    assert out.violation is not None
+    assert out.violation.reason == "domain_violation"
+    assert out.trace_step.state_after == {"paid": False, "balance": 100}
+
+    # Float magnitude bound!
+    from spec2sim.expr import EvalLimits, eval_expr
+
+    with pytest.raises(ExprError, match="Float magnitude"):
+        eval_expr(
+            compile_expr("10000000.0 * 10000000.0"),
+            {},
+            limits=EvalLimits(max_float_abs=1e12),
+        )
+
+    # _cmd_compile checks oversized prose before reading!
+    from spec2sim.cli import main as cli_main
+
+    big_md = tmp_path / "big.md"
+    big_md.write_bytes(b"a" * 300_000)
+    assert cli_main(["compile", str(big_md), "--out", str(tmp_path / "out.yaml")]) == 2
+
+    # URL-encoded secret redaction!
+    from spec2sim.compiler.backend import _redact
+
+    secret = "AIza+Test/Key=12345"
+    assert "AIza" not in _redact("err: key=AIza%2BTest%2FKey%3D12345", secret)

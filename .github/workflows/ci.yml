@@ -41,7 +41,7 @@ jobs:
         run: pytest -v
 
       - name: Run offline benchmark corpus
-        run: spec2sim bench --max-depth 14
+        run: spec2sim bench --max-depth 16
 
       - name: Core-only wheel install smoke test
         run: |
@@ -56,4 +56,4 @@ jobs:
           assert "python-dotenv" not in installed, f"python-dotenv leaked into core: {installed}"
           print("Core-only wheel deps OK:", sorted(installed))
           PY
-          .venv-core/bin/spec2sim bench --max-depth 14
+          .venv-core/bin/spec2sim bench --max-depth 16

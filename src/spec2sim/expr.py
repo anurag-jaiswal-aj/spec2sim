@@ -18,6 +18,7 @@ DEFAULT_MAX_EXPR_LEN = 2048
 DEFAULT_MAX_AST_NODES = 128
 DEFAULT_MAX_AST_DEPTH = 16
 DEFAULT_MAX_INT_ABS = 10_000_000
+DEFAULT_MAX_FLOAT_ABS = 1e12
 DEFAULT_MAX_STR_LEN = 4096
 DEFAULT_MAX_COLLECTION_LEN = 128
 
@@ -61,6 +62,7 @@ class ExprError(ValueError):
 @dataclass(frozen=True, slots=True)
 class EvalLimits:
     max_int_abs: int = DEFAULT_MAX_INT_ABS
+    max_float_abs: float = DEFAULT_MAX_FLOAT_ABS
     max_str_len: int = DEFAULT_MAX_STR_LEN
     max_collection_len: int = DEFAULT_MAX_COLLECTION_LEN
 
@@ -91,6 +93,13 @@ def check_finite(value: float) -> float:
     if not math.isfinite(value):
         raise ExprError(f"Non-finite float value is disallowed: {value!r}")
     return 0.0 if value == 0.0 else value
+
+
+def _check_float_bound(value: float, limits: EvalLimits) -> float:
+    out = check_finite(value)
+    if abs(out) > limits.max_float_abs:
+        raise ExprError(f"Float magnitude exceeds limit {limits.max_float_abs}: {out}")
+    return out
 
 
 def _check_int_bound(value: int, limits: EvalLimits) -> int:
@@ -667,7 +676,11 @@ def eval_expr(
                         f"Unary '-' requires numeric operand, got {type(operand).__name__}"
                     )
                 out = -operand
-                return _check_int_bound(out, eff_limits) if type(out) is int else check_finite(out)
+                return (
+                    _check_int_bound(out, eff_limits)
+                    if type(out) is int
+                    else _check_float_bound(out, eff_limits)
+                )
 
         if isinstance(node, ast.BinOp):
             left = _eval(node.left)
@@ -676,7 +689,9 @@ def eval_expr(
                 if is_exact_num(left) and is_exact_num(right):
                     res = left + right
                     return (
-                        _check_int_bound(res, eff_limits) if type(res) is int else check_finite(res)
+                        _check_int_bound(res, eff_limits)
+                        if type(res) is int
+                        else _check_float_bound(res, eff_limits)
                     )
                 if type(left) is str and type(right) is str:
                     if len(left) + len(right) > eff_limits.max_str_len:
@@ -734,7 +749,7 @@ def eval_expr(
 
             if type(res) is int:
                 return _check_int_bound(res, eff_limits)
-            return check_finite(res)
+            return _check_float_bound(res, eff_limits)
 
         if isinstance(node, ast.Compare):
             left = _eval(node.left)
