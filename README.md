@@ -1,6 +1,15 @@
 # Spec2Sim
 
+[![CI](https://github.com/anurag-jaiswal-aj/spec2sim/actions/workflows/ci.yml/badge.svg)](https://github.com/anurag-jaiswal-aj/spec2sim/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/spec2sim)](https://pypi.org/project/spec2sim/)
+[![License](https://img.shields.io/pypi/l/spec2sim)](https://pypi.org/project/spec2sim/)
+
 Spec2Sim compiles system specifications (`SimSpec` YAML/JSON) into a sandboxed discrete-event state machine, attacks them with bounded model checking and adversarial fault simulation, and emits verified, minimized counterexample traces, Mermaid sequence diagrams, and runnable `pytest` regression tests.
+
+```bash
+pip install spec2sim          # offline core (pydantic + PyYAML only)
+pip install "spec2sim[llm]"   # optional Gemini prose compiler & CEGIS hints
+```
 
 ## Design principles
 
