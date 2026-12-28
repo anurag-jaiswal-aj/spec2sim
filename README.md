@@ -31,7 +31,9 @@ spec2sim verify src/spec2sim/corpus/payment_idempotency_buggy.yaml \
   --out artifacts/report.json \
   --mermaid artifacts/trace.mmd \
   --markdown artifacts/report.md \
-  --emit-pytest artifacts/test_repro.py
+  --emit-pytest artifacts/test_repro.py \
+  --emit-otlp artifacts/trace.otlp.json \
+  --emit-cassette artifacts/trace.cassette.json
 
 # Run the built-in 15-spec corpus (13 hybrid + 2 novelty shrink-stress cases)
 spec2sim bench --max-depth 16
@@ -104,7 +106,8 @@ Tested on 2 short Markdown design docs (webhook race + expense approval workflow
 - Bounded exploration proves safety *only* up to configured `max_states`, `max_depth`, `max_clock`, `max_inflight`, and `max_redeliveries` bounds.
 - Simulates the *specification*, not OS/TCP/database kernel behavior or real production code.
 - LLM prose-to-IR drafts still require human review of invariants, guards, `inferred` items, and `ambiguities`.
-- No web UI, Z3/SMT unbounded proving, or AgentReplay exporter in v0.1 (deferred to v0.2).
+- **Optional AgentReplay export (zero dependency):** `--emit-otlp` emits standard OTLP/JSON (`ExportTraceServiceRequest`, directly ingestible by AgentReplay `POST /v1/traces` / `ingest_otlp_json` with `agentreplay.span_type` and `status.code=2` on the failing step), and `--emit-cassette` emits `Cassette` JSON matching `agentreplay-lab==4.8.0`. Core installs still depend only on `pydantic` and `PyYAML`.
+- No web UI or Z3/SMT unbounded proving yet.
 
 ## Development checks
 

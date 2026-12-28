@@ -23,6 +23,7 @@ from spec2sim.compiler import (
     resolve_model,
 )
 from spec2sim.compiler.clauses import MAX_PROSE_BYTES
+from spec2sim.exporters import render_agentreplay_cassette_json, render_agentreplay_otlp_json
 from spec2sim.ir import SpecValidationError, load_spec_file
 from spec2sim.report import (
     render_json_report,
@@ -86,6 +87,20 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Write executable pytest regression test (requires violation).",
+    )
+    p_verify.add_argument(
+        "--emit-otlp",
+        type=Path,
+        default=None,
+        help=(
+            "Write AgentReplay-compatible OTLP/JSON ExportTraceServiceRequest (requires violation)."
+        ),
+    )
+    p_verify.add_argument(
+        "--emit-cassette",
+        type=Path,
+        default=None,
+        help="Write AgentReplay-compatible Cassette JSON (requires violation).",
     )
     p_verify.add_argument(
         "--pytest-mode",
@@ -238,9 +253,19 @@ def _cmd_verify(args: argparse.Namespace) -> int:
                     args.emit_pytest,
                     render_pytest_regression(spec, result, mode=pytest_mode),
                 )
-        elif args.mermaid is not None or args.emit_pytest is not None:
+            if args.emit_otlp is not None:
+                write_text_file(args.emit_otlp, render_agentreplay_otlp_json(spec, result))
+            if args.emit_cassette is not None:
+                write_text_file(args.emit_cassette, render_agentreplay_cassette_json(spec, result))
+        elif (
+            args.mermaid is not None
+            or args.emit_pytest is not None
+            or args.emit_otlp is not None
+            or args.emit_cassette is not None
+        ):
             print(
-                "NOTE: no violation found; skipped --mermaid / --emit-pytest output.",
+                "NOTE: no violation found; skipped --mermaid / --emit-pytest / "
+                "--emit-otlp / --emit-cassette output.",
                 file=sys.stderr,
             )
     except (OSError, ValueError) as exc:
