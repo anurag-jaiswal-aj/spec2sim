@@ -34,7 +34,7 @@ spec2sim verify src/spec2sim/corpus/payment_idempotency_buggy.yaml \
   --emit-pytest artifacts/test_repro.py
 
 # Run the built-in 15-spec corpus (13 hybrid + 2 novelty shrink-stress cases)
-spec2sim bench --max-depth 14
+spec2sim bench --max-depth 16
 
 # Optional LLM prose -> grounded SimSpec draft (requires GEMINI_API_KEY and [llm])
 cp .env.example .env && chmod 600 .env
@@ -47,15 +47,16 @@ Exit codes for `spec2sim verify`: `0` = bounded `exhausted`, `1` = `violated`, `
 
 Run locally with `spec2sim bench`:
 
-- **`hybrid` default (with `novelty` on 2 shrink-stress cases), `max_states=10000`, `max_depth=14`, `seed=0`** (`236.8 ms` total):
+- **`hybrid` default (with `novelty` on 2 shrink-stress cases), `max_states=10000`, `max_depth=16`, `seed=0`** (`249.7 ms` total):
   - `total=15` (`caught=9`, `missed=0`, `clean=6`, `false_positives=0`, `inconclusive=0`, `wrong_inv=0`).
   - Covers payment idempotency, webhook retry/reorder races, distributed lease expiry/fencing tokens, approval-gate payload mutation, rate-limiter check-then-act burst, escrow deadlock liveness, an 11-step retry-storm depth case, and 2 noisy novelty-search shrink cases:
-    - `noisy_payment_shrink_buggy` (`novelty`): shrunk **`12->4`** steps (`409` states, `22.6 ms`).
-    - `noisy_approval_shrink_buggy` (`novelty`): shrunk **`8->4`** steps (`97` states, `11.9 ms`).
+    - `noisy_payment_shrink_buggy` (`novelty`): shrunk **`10->4`** steps (`176` states, `13.6 ms`).
+    - `noisy_approval_shrink_buggy` (`novelty`): shrunk **`9->4`** steps (`268` states, `28.8 ms`).
   - On the 7 BFS/hybrid buggy specs, BFS finds minimal-depth witnesses directly (`4->4`, `3->3`, `6->6`, `11->11`).
-- **`bfs`, `max_states=500`, `max_depth=4`, `seed=0`** (`66.7 ms` total):
-  - `total=15` (`caught=5`, `missed=3`, `clean=6`, `false_positives=0`, `inconclusive=1`, `wrong_inv=0`).
-  - Honestly missed `lease_expiry_stale_write_buggy` (depth 6), `rate_limiter_burst_buggy` (depth 6), and `deep_retry_storm_buggy` (depth 11) due to `max_depth=4`, and hit `inconclusive` (`max_states=500`) on `noisy_approval_shrink_buggy`.
+  - Note on `max_depth=16`: `lease_expiry_stale_write_fixed` has true max depth `15` (`1473` states, `3460` transitions); at `max_depth=14`, v0.1.1 correctly reports `limit_reached` instead of v0.1.0's false `exhausted`.
+- **`bfs`, `max_states=500`, `max_depth=4`, `seed=0`** (`70.7 ms` total):
+  - `total=15` (`caught=5`, `missed=0`, `clean=1`, `false_positives=0`, `inconclusive=9`, `wrong_inv=0`).
+  - Every spec truncated by `max_depth=4` or `max_states=500` now honestly returns `limit_reached` (`inconclusive`, exit `3`); only `approval_gate_bypass_fixed` terminates naturally within depth `4`.
 
 ## Live Gemini smoke test (`gemini-3.5-flash-lite`, `google-genai==3.12.0`, `store=False`)
 
@@ -75,9 +76,20 @@ Tested on 2 short Markdown design docs (webhook race + expense approval workflow
 - Model priority: `--model` > `SPEC2SIM_MODEL` > `gemini-3.5-flash-lite` (override with e.g. `--model gemini-helium`).
 - Calls use `store=False`, enforce a hard `max_calls` cap, redact API keys from exception text, and warn on permissive `.env` file modes (recommend `chmod 600 .env`).
 
-## Security hardening (self-audit fixes)
+## Security & soundness hardening
 
-An adversarial self-audit reproduced and fixed:
+**v0.1.1 (external adversarial audit fixes):**
+- `max_depth` truncation (including `max_depth=0`) now returns `limit_reached` (exit `3`), never `exhausted` (exit `0`).
+- `SendEffect` clipping at `max_inflight_total` / `channel.*.max_inflight` now returns `limit_reached`, never silently drops messages under `exhausted`.
+- `msg_deliveries` now tracks `1`-based duplicate copy/attempt number per message (`1` original, `2, 3, ...` for duplicates) and is included in `canonical_key`.
+- `_guard_enabled()` inside `no_deadlock` now propagates `eval_error` immediately instead of masking broken guards at `max_depth`.
+- `bench.py` no longer silently bumps `max_depth` when a manifest entry specifies `preferred_strategy`, and prints the override explicitly in the header.
+- `verify_source_grounding()` rejects trivial 1-character/punctuation quotes (requires `>= 8` chars or `>= 2` alnum tokens unless the clause itself is shorter); `ir.py` rejects `source.clause_id` when `source_clauses` is empty, rejects `bool` in `StateVar.min`/`max`, and validates `prev["..."]` constant string subscripts.
+- `apply_step()` rolls back partial effect mutations atomically on `domain_violation`/`eval_error`.
+- `spec2sim compile` enforces `MAX_PROSE_BYTES` via `st_size` and bounded `read()` before UTF-8 decoding.
+- `expr.py` adds `EvalLimits.max_float_abs` (default `1e12`); `backend.py` redacts URL-encoded secret variants too.
+
+**v0.1.0 (initial self-audit fixes):**
 - Python docstring breakout/injection in generated `pytest` files (now static docstring + control-char-stripped `#` comments).
 - Mermaid directive/comment/arrow/Unicode-newline injection and participant ID collisions.
 - Uncaught `ValueError` on >4300-digit integer strings in YAML/JSON parsing.
@@ -101,5 +113,5 @@ ruff format --check src tests
 ruff check .
 mypy src tests
 pytest -v
-spec2sim bench --max-depth 14
+spec2sim bench --max-depth 16
 ```
